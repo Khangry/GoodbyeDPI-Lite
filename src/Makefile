@@ -65,3 +65,5 @@ test: $(filter-out goodbyedpi.o goodbyedpi-rc.o,$(OBJECTS))
 	cp $(WINDIVERTLIBS)/WinDivert.dll ../work/
 	$(CC) $(CFLAGS) ../tests/unit.c $^ $(LDFLAGS) $(LIBS) -o ../work/unit.exe
 	../work/unit.exe
+	$(CC) $(CFLAGS) ../tests/cli.c $^ $(LDFLAGS) $(LIBS) -o ../work/cli.exe
+	bash ../tests/cli.sh
