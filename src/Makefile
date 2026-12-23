@@ -58,3 +58,9 @@ $(TARGET): $(OBJECTS)
 clean:
 	-rm -f *.o utils/*.o
 	-rm -f $(TARGET)
+
+.PHONY: test
+test: $(filter-out goodbyedpi.o goodbyedpi-rc.o,$(OBJECTS))
+	cp $(WINDIVERTLIBS)/WinDivert.dll ../work/
+	$(CC) $(CFLAGS) ../tests/unit.c $^ $(LDFLAGS) $(LIBS) -o ../work/unit.exe
+	../work/unit.exe

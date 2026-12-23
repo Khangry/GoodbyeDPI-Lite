@@ -225,6 +225,7 @@ static void add_ip_id_str(int id) {
     const char *ipid = " or ip.Id == %d";
     char *addfilter = malloc(strlen(ipid) + 16);
 
+    if (!addfilter) exit(EXIT_FAILURE);
     sprintf(addfilter, ipid, id);
 
     newstr = repl_str(filter_string, IPID_TEMPLATE, addfilter);
@@ -232,6 +233,7 @@ static void add_ip_id_str(int id) {
     filter_string = newstr;
 
     newstr = repl_str(filter_passive_string, IPID_TEMPLATE, addfilter);
+    free(addfilter);
     free(filter_passive_string);
     filter_passive_string = newstr;
 }
@@ -245,9 +247,11 @@ static void add_maxpayloadsize_str(unsigned short maxpayload) {
           "or (tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x03): true)";
     char *addfilter = malloc(strlen(maxpayloadsize_str) + 16);
 
+    if (!addfilter) exit(EXIT_FAILURE);
     sprintf(addfilter, maxpayloadsize_str, maxpayload);
 
     newstr = repl_str(filter_string, MAXPAYLOADSIZE_TEMPLATE, addfilter);
+    free(addfilter);
     free(filter_string);
     filter_string = newstr;
 }
@@ -439,7 +443,7 @@ static int extract_sni(const char *pktdata, unsigned int pktlen,
     unsigned const char *hnaddr = 0;
     int hnlen = 0;
 
-    while (ptr + 8 < pktlen) {
+    while (pktlen - ptr >= 9) {
         /* Search for specific Extensions sequence */
         if (d[ptr] == '\0' && d[ptr+1] == '\0' && d[ptr+2] == '\0' &&
             d[ptr+4] == '\0' && d[ptr+6] == '\0' && d[ptr+7] == '\0' &&
@@ -448,7 +452,7 @@ static int extract_sni(const char *pktdata, unsigned int pktlen,
             */
             d[ptr+3] - d[ptr+5] == 2 && d[ptr+5] - d[ptr+8] == 3)
             {
-                if (ptr + 8 + d[ptr+8] > pktlen) {
+                if (d[ptr+8] > pktlen - ptr - 9) {
                     return FALSE;
                 }
                 hnaddr = &d[ptr+9];

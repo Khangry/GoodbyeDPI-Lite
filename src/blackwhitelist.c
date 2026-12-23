@@ -32,14 +32,15 @@ static int check_get_hostname(const char *host) {
 }
 
 static int add_hostname(const char *host) {
-    if (!host)
+    if (!host || check_get_hostname(host))
         return FALSE;
 
     blackwhitelist_record_t *tmp_record = malloc(sizeof(blackwhitelist_record_t));
     char *host_c = NULL;
 
-    if (!check_get_hostname(host)) {
+    if (tmp_record) {
         host_c = strdup(host);
+        if (!host_c) { free(tmp_record); return FALSE; }
         tmp_record->host = host_c;
         HASH_ADD_KEYPTR(hh, blackwhitelist, tmp_record->host,
                         strlen(tmp_record->host), tmp_record);
@@ -54,7 +55,7 @@ static int add_hostname(const char *host) {
 }
 
 int blackwhitelist_load_list(const char *filename) {
-    char *line = malloc(HOST_MAXLEN + 1);
+    char *line = NULL;
     size_t linelen = HOST_MAXLEN + 1;
     int cnt = 0;
     ssize_t read;
@@ -78,9 +79,9 @@ int blackwhitelist_load_list(const char *filename) {
             cnt++;
     }
     free(line);
+    fclose(fp);
     if (!blackwhitelist) return FALSE;
     printf("Loaded %d hosts from file %s\n", cnt, filename);
-    fclose(fp);
     return TRUE;
 }
 
@@ -88,7 +89,7 @@ int blackwhitelist_check_hostname(const char *host_addr, size_t host_len) {
     char current_host[HOST_MAXLEN + 1];
     char *tokenized_host = NULL;
 
-    if (host_len > HOST_MAXLEN) return FALSE;
+    if (!host_addr || !host_len || host_len > HOST_MAXLEN) return FALSE;
     if (host_addr && host_len) {
         memcpy(current_host, host_addr, host_len);
         current_host[host_len] = '\0';
