@@ -48,7 +48,7 @@ HEADERS = $(wildcard *.h utils/*.h)
 %.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-goodbyedpi-rc.o:
+goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest icon.ico
 	$(CCWINDRES) goodbyedpi-rc.rc goodbyedpi-rc.o
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
