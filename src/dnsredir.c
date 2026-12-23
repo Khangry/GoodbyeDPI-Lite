@@ -22,14 +22,7 @@
 
 #define DNS_CLEANUP_INTERVAL_SEC 30
 
-/* HACK!
- * uthash uses strlen() for HASH_FIND_STR.
- * We have null bytes in our key, so we can't use strlen()
- * And since it's always UDP_CONNRECORD_KEY_LEN bytes long,
- * we don't need to use any string function to determine length.
- */
-#undef uthash_strlen
-#define uthash_strlen(s) UDP_CONNRECORD_KEY_LEN
+#include <string.h>
 
 typedef struct udp_connrecord {
     /* key ('4' for IPv4 or '6' for IPv6 + srcip[16] + srcport[2]) */
@@ -43,8 +36,8 @@ typedef struct udp_connrecord {
 static time_t last_cleanup = 0;
 static udp_connrecord_t *conntrack = NULL;
 
-void flush_dns_cache() {
-    INT_PTR WINAPI (*DnsFlushResolverCache)();
+void flush_dns_cache(void) {
+    INT_PTR WINAPI (*DnsFlushResolverCache)(void);
 
     HMODULE dnsapi = LoadLibrary("dnsapi.dll");
     if (dnsapi == NULL)
@@ -59,36 +52,26 @@ void flush_dns_cache() {
     FreeLibrary(dnsapi);
 }
 
-inline static void fill_key_data(char *key, const uint8_t is_ipv6, const uint32_t srcip[4],
+inline static void fill_key_data(char *key, const uint8_t is_ipv6, const uint32_t *srcip,
                           const uint16_t srcport)
 {
-    if (is_ipv6) {
-        *(uint8_t*)(key) = '6';
-        ipv6_copy_addr((uint32_t*)(key + sizeof(uint8_t)), srcip);
-    }
-    else {
-        *(uint8_t*)(key) = '4';
-        ipv4_copy_addr((uint32_t*)(key + sizeof(uint8_t)), srcip);
-    }
-
-    *(uint16_t*)(key + sizeof(uint8_t) + sizeof(uint32_t) * 4) = srcport;
+    /* The packed binary key has no alignment guarantee. */
+    key[0] = is_ipv6 ? '6' : '4';
+    size_t bytes = is_ipv6 ? 16 : 4;
+    if (!is_ipv6) memset(key + 1, 0, 16);
+    memcpy(key + 1, srcip, bytes);
+    memcpy(key + 17, &srcport, 2);
 }
 
-inline static void fill_data_from_key(uint8_t *is_ipv6, uint32_t srcip[4], uint16_t *srcport,
+inline static void fill_data_from_key(uint8_t *is_ipv6, uint32_t *srcip, uint16_t *srcport,
                                       const char *key)
 {
-    if (key[0] == '6') {
-        *is_ipv6 = 1;
-        ipv6_copy_addr(srcip, (uint32_t*)(key + sizeof(uint8_t)));
-    }
-    else {
-        *is_ipv6 = 0;
-        ipv4_copy_addr(srcip, (uint32_t*)(key + sizeof(uint8_t)));
-    }
-    *srcport = *(uint16_t*)(key + sizeof(uint8_t) + sizeof(uint32_t) * 4);
+    *is_ipv6 = key[0] == '6';
+    memcpy(srcip, key + 1, 16);
+    memcpy(srcport, key + 17, 2);
 }
 
-inline static void construct_key(const uint32_t srcip[4], const uint16_t srcport,
+inline static void construct_key(const uint32_t *srcip, const uint16_t srcport,
                                  char *key, const uint8_t is_ipv6)
 {
     debug("Construct key enter\n");
@@ -122,7 +105,7 @@ static int check_get_udp_conntrack_key(const char *key, udp_connrecord_t **connr
     udp_connrecord_t *tmp_connrecord = NULL;
     if (!conntrack) return FALSE;
 
-    HASH_FIND_STR(conntrack, key, tmp_connrecord);
+    HASH_FIND(hh, conntrack, key, UDP_CONNRECORD_KEY_LEN, tmp_connrecord);
     if (tmp_connrecord) {
         if (connrecord)
             *connrecord = tmp_connrecord;
@@ -133,37 +116,37 @@ static int check_get_udp_conntrack_key(const char *key, udp_connrecord_t **connr
     return FALSE;
 }
 
-static int add_udp_conntrack(const uint32_t srcip[4], const uint16_t srcport,
-                             const uint32_t dstip[4], const uint16_t dstport,
+static int add_udp_conntrack(const uint32_t *srcip, const uint16_t srcport,
+                             const uint32_t *dstip, const uint16_t dstport,
                              const uint8_t is_ipv6
                             )
 {
     if (!(srcip && srcport && dstip && dstport))
         return FALSE;
 
-    udp_connrecord_t *tmp_connrecord = malloc(sizeof(udp_connrecord_t));
-    construct_key(srcip, srcport, tmp_connrecord->key, is_ipv6);
+    char key[UDP_CONNRECORD_KEY_LEN];
+    construct_key(srcip, srcport, key, is_ipv6);
+    if (check_get_udp_conntrack_key(key, NULL)) return FALSE;
 
-    if (!check_get_udp_conntrack_key(tmp_connrecord->key, NULL)) {
-        tmp_connrecord->time = time(NULL);
+    udp_connrecord_t *tmp_connrecord = malloc(sizeof(*tmp_connrecord));
+    if (!tmp_connrecord) return FALSE;
+    memcpy(tmp_connrecord->key, key, sizeof key);
+    tmp_connrecord->time = time(NULL);
 
-        if (is_ipv6) {
-            ipv6_copy_addr(tmp_connrecord->dstip, dstip);
-        }
-        else {
-            ipv4_copy_addr(tmp_connrecord->dstip, dstip);
-        }
-        tmp_connrecord->dstport = dstport;
-        HASH_ADD_STR(conntrack, key, tmp_connrecord);
-        debug("Added UDP conntrack\n");
-        return TRUE;
+    if (is_ipv6) {
+        ipv6_copy_addr(tmp_connrecord->dstip, dstip);
     }
-    debug("Not added UDP conntrack\n");
-    free(tmp_connrecord);
-    return FALSE;
+    else {
+        ipv4_copy_addr(tmp_connrecord->dstip, dstip);
+    }
+    tmp_connrecord->dstport = dstport;
+    HASH_ADD(hh, conntrack, key, UDP_CONNRECORD_KEY_LEN, tmp_connrecord);
+    debug("Added UDP conntrack\n");
+    return TRUE;
+
 }
 
-static void dns_cleanup() {
+static void dns_cleanup(void) {
     udp_connrecord_t *tmp_connrecord, *tmp_connrecord2 = NULL;
 
     if (last_cleanup == 0) {
@@ -186,19 +169,19 @@ static void dns_cleanup() {
 int dns_is_dns_packet(const char *packet_data, const UINT packet_dataLen, const int outgoing) {
     if (packet_dataLen < 16) return FALSE;
 
-    if (outgoing && (ntohs(*(const uint16_t*)(packet_data + 2)) & 0xFA00) == 0 &&
-        (ntohs(*(const uint32_t*)(packet_data + 6))) == 0) {
+    if (outgoing && ((unsigned char)packet_data[2] & 0xFA) == 0 &&
+        packet_data[6] == 0 && packet_data[7] == 0) {
         return TRUE;
     }
     else if (!outgoing &&
-        (ntohs(*(const uint16_t*)(packet_data + 2)) & 0xF800) == 0x8000) {
+        ((unsigned char)packet_data[2] & 0xF8) == 0x80) {
         return TRUE;
     }
     return FALSE;
 }
 
-int dns_handle_outgoing(const uint32_t srcip[4], const uint16_t srcport,
-                        const uint32_t dstip[4], const uint16_t dstport,
+int dns_handle_outgoing(const uint32_t *srcip, const uint16_t srcport,
+                        const uint32_t *dstip, const uint16_t dstport,
                         const char *packet_data, const UINT packet_dataLen,
                         const uint8_t is_ipv6)
 {
@@ -216,7 +199,7 @@ int dns_handle_outgoing(const uint32_t srcip[4], const uint16_t srcport,
     return FALSE;
 }
 
-int dns_handle_incoming(const uint32_t srcip[4], const uint16_t srcport,
+int dns_handle_incoming(const uint32_t *srcip, const uint16_t srcport,
                         const char *packet_data, const UINT packet_dataLen,
                         conntrack_info_t *conn_info, const uint8_t is_ipv6)
 {

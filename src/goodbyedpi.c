@@ -26,7 +26,7 @@ WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pA
 
 #define GOODBYEDPI_VERSION "v0.2.3rc3"
 
-#define die() do { sleep(20); exit(EXIT_FAILURE); } while (0)
+#define die() do { deinit_all(); return EXIT_FAILURE; } while (0)
 
 #define MAX_FILTERS 4
 
@@ -148,8 +148,8 @@ enum ERROR_CODE{
     ERROR_AUTOB
 };
 
-static int running_from_service = 0;
-static int exiting = 0;
+static volatile LONG exiting;
+static SRWLOCK filter_lock = SRWLOCK_INIT;
 static HANDLE filters[MAX_FILTERS];
 static int filter_num = 0;
 static const char http10_redirect_302[] = "HTTP/1.0 302 ";
@@ -209,6 +209,7 @@ static void add_filter_str(int proto, int port) {
     size_t new_filter_size = strlen(current_filter) +
             (proto == IPPROTO_UDP ? strlen(udp) : strlen(tcp)) + 16;
     char *new_filter = malloc(new_filter_size);
+    if (!new_filter) exit(EXIT_FAILURE);
 
     strcpy(new_filter, current_filter);
     if (proto == IPPROTO_UDP)
@@ -225,13 +226,17 @@ static void add_ip_id_str(int id) {
     const char *ipid = " or ip.Id == %d";
     char *addfilter = malloc(strlen(ipid) + 16);
 
+    if (!addfilter) exit(EXIT_FAILURE);
     sprintf(addfilter, ipid, id);
 
     newstr = repl_str(filter_string, IPID_TEMPLATE, addfilter);
+    if (!newstr) exit(EXIT_FAILURE);
     free(filter_string);
     filter_string = newstr;
 
     newstr = repl_str(filter_passive_string, IPID_TEMPLATE, addfilter);
+    if (!newstr) exit(EXIT_FAILURE);
+    free(addfilter);
     free(filter_passive_string);
     filter_passive_string = newstr;
 }
@@ -245,23 +250,29 @@ static void add_maxpayloadsize_str(unsigned short maxpayload) {
           "or (tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x03): true)";
     char *addfilter = malloc(strlen(maxpayloadsize_str) + 16);
 
+    if (!addfilter) exit(EXIT_FAILURE);
     sprintf(addfilter, maxpayloadsize_str, maxpayload);
 
     newstr = repl_str(filter_string, MAXPAYLOADSIZE_TEMPLATE, addfilter);
+    if (!newstr) exit(EXIT_FAILURE);
+    free(addfilter);
     free(filter_string);
     filter_string = newstr;
 }
 
-static void finalize_filter_strings() {
+static void finalize_filter_strings(void) {
     char *newstr, *newstr2;
 
     newstr2 = repl_str(filter_string, IPID_TEMPLATE, "");
+    if (!newstr2) exit(EXIT_FAILURE);
     newstr = repl_str(newstr2, MAXPAYLOADSIZE_TEMPLATE, "");
+    if (!newstr) exit(EXIT_FAILURE);
     free(filter_string);
     free(newstr2);
     filter_string = newstr;
 
     newstr = repl_str(filter_passive_string, IPID_TEMPLATE, "");
+    if (!newstr) exit(EXIT_FAILURE);
     free(filter_passive_string);
     filter_passive_string = newstr;
 }
@@ -318,17 +329,12 @@ static HANDLE init(char *filter, UINT64 flags) {
                   FORMAT_MESSAGE_IGNORE_INSERTS,
                   NULL, errorcode, MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT),
                   (LPTSTR)&errormessage, 0, NULL);
-    printf("Error opening filter: %d %s\n", errorcode, errormessage);
+    printf("Error opening filter: %lu %s\n", errorcode, errormessage);
     LocalFree(errormessage);
     if (errorcode == 2)
         printf("The driver files WinDivert32.sys or WinDivert64.sys were not found.\n");
     else if (errorcode == 654)
-        printf("An incompatible version of the WinDivert driver is currently loaded.\n"
-               "Please unload it with the following commands ran as administrator:\n\n"
-               "sc stop windivert\n"
-               "sc delete windivert\n"
-               "sc stop windivert14\n"
-               "sc delete windivert14\n");
+        puts("Conflicting WinDivert version. Check other applications before updating.");
     else if (errorcode == 1275)
         printf("This error occurs for various reasons, including:\n"
                "the WinDivert driver is blocked by security software; or\n"
@@ -337,16 +343,7 @@ static HANDLE init(char *filter, UINT64 flags) {
         printf("This error occurs when the Base Filtering Engine service has been disabled.\n"
                "Enable Base Filtering Engine service.\n");
     else if (errorcode == 577)
-        printf("Could not load driver due to invalid digital signature.\n"
-               "Windows Server 2016 systems must have secure boot disabled to be \n"
-               "able to load WinDivert driver.\n"
-               "Windows 7 systems must be up-to-date or at least have KB3033929 installed.\n"
-               "https://www.microsoft.com/en-us/download/details.aspx?id=46078\n\n"
-               "WARNING! If you see this error on Windows 7, it means your system is horribly "
-               "outdated and SHOULD NOT BE USED TO ACCESS THE INTERNET!\n"
-               "Most probably, you don't have security patches installed and anyone in you LAN or "
-               "public Wi-Fi network can get full access to your computer (MS17-010 and others).\n"
-               "You should install updates IMMEDIATELY.\n");
+        puts("Driver signature rejected. Verify the official package and keep Windows protections enabled.");
     return NULL;
 }
 
@@ -359,16 +356,23 @@ static int deinit(HANDLE handle) {
     return FALSE;
 }
 
-void deinit_all() {
-    for (int i = 0; i < filter_num; i++) {
-        deinit(filters[i]);
-    }
+/* Wake the blocking receive. Only the packet loop closes handles. */
+void request_stop(void) {
+    AcquireSRWLockExclusive(&filter_lock);
+    InterlockedExchange(&exiting, 1);
+    if (filter_num)
+        WinDivertShutdown(filters[filter_num - 1], WINDIVERT_SHUTDOWN_RECV);
+    ReleaseSRWLockExclusive(&filter_lock);
+}
+
+static void deinit_all(void) {
+    AcquireSRWLockExclusive(&filter_lock);
+    while (filter_num) deinit(filters[--filter_num]);
+    ReleaseSRWLockExclusive(&filter_lock);
 }
 
 static void sigint_handler(int sig __attribute__((unused))) {
-    exiting = 1;
-    deinit_all();
-    exit(EXIT_SUCCESS);
+    request_stop();
 }
 
 static void mix_case(char *pktdata, unsigned int pktlen) {
@@ -439,7 +443,7 @@ static int extract_sni(const char *pktdata, unsigned int pktlen,
     unsigned const char *hnaddr = 0;
     int hnlen = 0;
 
-    while (ptr + 8 < pktlen) {
+    while (pktlen - ptr >= 9) {
         /* Search for specific Extensions sequence */
         if (d[ptr] == '\0' && d[ptr+1] == '\0' && d[ptr+2] == '\0' &&
             d[ptr+4] == '\0' && d[ptr+6] == '\0' && d[ptr+7] == '\0' &&
@@ -448,7 +452,7 @@ static int extract_sni(const char *pktdata, unsigned int pktlen,
             */
             d[ptr+3] - d[ptr+5] == 2 && d[ptr+5] - d[ptr+8] == 3)
             {
-                if (ptr + 8 + d[ptr+8] > pktlen) {
+                if (d[ptr+8] > pktlen - ptr - 9) {
                     return FALSE;
                 }
                 hnaddr = &d[ptr+9];
@@ -578,6 +582,14 @@ static void send_native_fragment(HANDLE w_filter, WINDIVERT_ADDRESS addr,
 }
 
 int main(int argc, char *argv[]) {
+    // Make sure to search DLLs only in safe path, not in current working dir.
+    SetDllDirectory("");
+    SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+
+    return service_register(argc, argv);
+}
+
+int run_filters(int argc, char **argv) {
     static enum packet_type_e {
         unknown,
         ipv4_tcp, ipv4_tcp_data, ipv4_udp_data,
@@ -640,35 +652,14 @@ int main(int argc, char *argv[]) {
     char *hdr_name_addr = NULL, *hdr_value_addr = NULL;
     unsigned int hdr_value_len;
 
-    // Make sure to search DLLs only in safe path, not in current working dir.
-    SetDllDirectory("");
-    SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
-
-    if (!running_from_service) {
-        running_from_service = 1;
-        if (service_register(argc, argv)) {
-            /* We've been called as a service. Register service
-             * and exit this thread. main() would be called from
-             * service.c next time.
-             *
-             * Note that if service_register() succeedes it does
-             * not return until the service is stopped.
-             * That is why we should set running_from_service
-             * before calling service_register and unset it
-             * afterwards.
-             */
-            return 0;
-        }
-        running_from_service = 0;
-    }
-
     if (filter_string == NULL)
         filter_string = strdup(FILTER_STRING_TEMPLATE);
     if (filter_passive_string == NULL)
         filter_passive_string = strdup(FILTER_PASSIVE_STRING_TEMPLATE);
 
+    if (!filter_string || !filter_passive_string) return EXIT_FAILURE;
     printf(
-        "GoodbyeDPI " GOODBYEDPI_VERSION
+        "GoodbyeDPI Lite (upstream " GOODBYEDPI_VERSION ")"
         ": Passive DPI blocker and Active DPI circumvention utility\n"
         "https://github.com/ValdikSS/GoodbyeDPI\n\n"
     );
@@ -787,7 +778,7 @@ int main(int argc, char *argv[]) {
                 i = atoi(optarg);
                 if (i <= 0 || i > 65535) {
                     printf("Port parameter error!\n");
-                    exit(ERROR_PORT_BOUNDS);
+                    return ERROR_PORT_BOUNDS;
                 }
                 if (i != 80 && i != 443)
                     add_filter_str(IPPROTO_TCP, i);
@@ -806,14 +797,14 @@ int main(int argc, char *argv[]) {
                     do_dnsv4_redirect = 1;
                     if (inet_pton(AF_INET, optarg, &dnsv4_addr) != 1) {
                         puts("DNS address parameter error!");
-                        exit(ERROR_DNS_V4_ADDR);
+                        return ERROR_DNS_V4_ADDR;
                     }
                     add_filter_str(IPPROTO_UDP, 53);
                     flush_dns_cache();
                     break;
                 }
                 puts("DNS address parameter error!");
-                exit(ERROR_DNS_V4_ADDR);
+                return ERROR_DNS_V4_ADDR;
                 break;
             case '!': // --dnsv6-addr
                 if ((inet_pton(AF_INET6, optarg, dns_temp_addr.s6_addr) == 1) &&
@@ -822,21 +813,21 @@ int main(int argc, char *argv[]) {
                     do_dnsv6_redirect = 1;
                     if (inet_pton(AF_INET6, optarg, dnsv6_addr.s6_addr) != 1) {
                         puts("DNS address parameter error!");
-                        exit(ERROR_DNS_V6_ADDR);
+                        return ERROR_DNS_V6_ADDR;
                     }
                     add_filter_str(IPPROTO_UDP, 53);
                     flush_dns_cache();
                     break;
                 }
                 puts("DNS address parameter error!");
-                exit(ERROR_DNS_V6_ADDR);
+                return ERROR_DNS_V6_ADDR;
                 break;
             case 'g': // --dns-port
                 if (!do_dnsv4_redirect) {
                     puts("--dns-port should be used with --dns-addr!\n"
                         "Make sure you use --dns-addr and pass it before "
                         "--dns-port");
-                    exit(ERROR_DNS_V4_PORT);
+                    return ERROR_DNS_V4_PORT;
                 }
                 dnsv4_port = atousi(optarg, "DNS port parameter error!");
                 if (dnsv4_port != 53) {
@@ -849,7 +840,7 @@ int main(int argc, char *argv[]) {
                     puts("--dnsv6-port should be used with --dnsv6-addr!\n"
                         "Make sure you use --dnsv6-addr and pass it before "
                         "--dnsv6-port");
-                    exit(ERROR_DNS_V6_PORT);
+                    return ERROR_DNS_V6_PORT;
                 }
                 dnsv6_port = atousi(optarg, "DNS port parameter error!");
                 if (dnsv6_port != 53) {
@@ -865,7 +856,7 @@ int main(int argc, char *argv[]) {
                 do_blacklist = 1;
                 if (!blackwhitelist_load_list(optarg)) {
                     printf("Can't load blacklist from file!\n");
-                    exit(ERROR_BLACKLIST_LOAD);
+                    return ERROR_BLACKLIST_LOAD;
                 }
                 break;
             case ']': // --allow-no-sni
@@ -892,20 +883,27 @@ int main(int argc, char *argv[]) {
 
                 if (optarg) {
                     char *autottl_copy = strdup(optarg);
+                    if (!autottl_copy) return EXIT_FAILURE;
                     if (strchr(autottl_copy, '-')) {
                         // token "-" found, start X-Y parser
                         char *autottl_current = strtok(autottl_copy, "-");
+                        if (!autottl_current) {
+                            free(autottl_copy);
+                            return ERROR_AUTOTTL;
+                        }
                         auto_ttl_1 = atoub(autottl_current, "Set Auto TTL parameter error!");
                         autottl_current = strtok(NULL, "-");
                         if (!autottl_current) {
+                            free(autottl_copy);
                             puts("Set Auto TTL parameter error!");
-                            exit(ERROR_AUTOTTL);
+                            return ERROR_AUTOTTL;
                         }
                         auto_ttl_2 = atoub(autottl_current, "Set Auto TTL parameter error!");
                         autottl_current = strtok(NULL, "-");
                         if (!autottl_current) {
+                            free(autottl_copy);
                             puts("Set Auto TTL parameter error!");
-                            exit(ERROR_AUTOTTL);
+                            return ERROR_AUTOTTL;
                         }
                         auto_ttl_max = atoub(autottl_current, "Set Auto TTL parameter error!");
                     }
@@ -972,7 +970,7 @@ int main(int argc, char *argv[]) {
                 debug_exit = true;
                 break;
             default:
-                puts("Usage: goodbyedpi.exe [OPTION...]\n"
+                fputs("Usage: goodbyedpi.exe [OPTION...]\n"
                 " -p          block passive DPI\n"
                 " -q          block QUIC/HTTP3\n"
                 " -r          replace Host with hoSt\n"
@@ -998,7 +996,8 @@ int main(int argc, char *argv[]) {
                 " --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.\n"
                 " --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.\n"
                 "                          DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).\n"
-                " --auto-ttl    [a1-a2-m]  activate Fake Request Mode, automatically detect TTL and decrease\n"
+                , stdout);
+                fputs(" --auto-ttl    [a1-a2-m]  activate Fake Request Mode, automatically detect TTL and decrease\n"
                 "                          it based on a distance. If the distance is shorter than a2, TTL is decreased\n"
                 "                          by a2. If it's longer, (a1; a2) scale is used with the distance as a weight.\n"
                 "                          If the resulting TTL is more than m(ax), set it to m.\n"
@@ -1032,7 +1031,7 @@ int main(int argc, char *argv[]) {
                 "                          (like file transfers) in already established sessions.\n"
                 "                          May skip some huge HTTP requests from being processed.\n"
                 "                          Default (if set): --max-payload 1200.\n"
-                "\n");
+                "\n\n", stdout);
                 puts("LEGACY modesets:\n"
                 " -1          -p -r -s -f 2 -k 2 -n -e 2 (most compatible mode)\n"
                 " -2          -p -r -s -f 2 -k 2 -n -e 40 (better speed for HTTPS yet still compatible)\n"
@@ -1047,7 +1046,7 @@ int main(int argc, char *argv[]) {
                 " -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (this is the default)\n\n"
                 "Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.\n"
                 );
-                exit(ERROR_DEFAULT);
+                return ERROR_DEFAULT;
         }
     }
 
@@ -1071,7 +1070,7 @@ int main(int argc, char *argv[]) {
            "Fragment HTTP: %u\n"                    /* 2 */
            "Fragment persistent HTTP: %u\n"         /* 3 */
            "Fragment HTTPS: %u\n"                   /* 4 */
-           "Fragment by SNI: %u\n"                  /* 5 */
+           "Fragment by SNI: %d\n"                  /* 5 */
            "Native fragmentation (splitting): %d\n" /* 6 */
            "Fragments sending in reverse: %d\n"     /* 7 */
            "hoSt: %d\n"                             /* 8 */
@@ -1158,6 +1157,9 @@ int main(int argc, char *argv[]) {
      */
     filters[filter_num] = init(filter_string, 0);
 
+    free(filter_string);
+    free(filter_passive_string);
+    filter_string = filter_passive_string = NULL;
     w_filter = filters[filter_num];
     filter_num++;
 
@@ -1167,12 +1169,14 @@ int main(int argc, char *argv[]) {
     }
     if (debug_exit) {
         printf("Debug Exit\n");
-        exit(EXIT_SUCCESS);
+        deinit_all();
+        return EXIT_SUCCESS;
     }
     printf("Filter activated, GoodbyeDPI is now running!\n");
     signal(SIGINT, sigint_handler);
+    service_ready();
 
-    while (1) {
+    while (!InterlockedCompareExchange(&exiting, 0, 0)) {
         if (WinDivertRecv(w_filter, packet, sizeof(packet), &packetLen, &addr)) {
             debug("Got %s packet, len=%d!\n", addr.Outbound ? "outbound" : "inbound",
                    packetLen);
@@ -1278,9 +1282,8 @@ int main(int argc, char *argv[]) {
                         {
 #ifdef DEBUG
                             char lsni[HOST_MAXLEN + 1] = {0};
-                            extract_sni(packet_data, packet_dataLen,
-                                        &host_addr, &host_len);
-                            memcpy(lsni, host_addr, host_len);
+                            if (extract_sni(packet_data, packet_dataLen, &host_addr, &host_len))
+                                memcpy(lsni, host_addr, host_len);
                             printf("Blocked HTTPS website SNI: %s\n", lsni);
 #endif
                             if (do_fake_packet) {
@@ -1418,7 +1421,7 @@ int main(int argc, char *argv[]) {
                     }
                     else if (do_fragment_https && ppTcpHdr->DstPort != htons(80)) {
                         if (do_fragment_by_sni && sni_ok) {
-                            current_fragment_size = (void*)host_addr - packet_data;
+                            current_fragment_size = (unsigned int)(host_addr - (char *)packet_data);
                         } else {
                             current_fragment_size = https_fragment_size;
                         }
@@ -1528,7 +1531,7 @@ int main(int argc, char *argv[]) {
                             ppUdpHdr->DstPort = dnsv4_port;
                         }
                         else if (packet_v6) {
-                            ipv6_copy_addr(ppIpV6Hdr->DstAddr, (uint32_t*)dnsv6_addr.s6_addr);
+                            memcpy(ppIpV6Hdr->DstAddr, dnsv6_addr.s6_addr, 16);
                             ppUdpHdr->DstPort = dnsv6_port;
                         }
                         should_recalc_checksum = 1;
@@ -1554,10 +1557,13 @@ int main(int argc, char *argv[]) {
             }
         }
         else {
-            // error, ignore
-            if (!exiting)
-                printf("Error receiving packet!\n");
             break;
         }
     }
+    deinit_all();
+    if (!InterlockedCompareExchange(&exiting, 0, 0)) {
+        puts("Error receiving packet!");
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
 }

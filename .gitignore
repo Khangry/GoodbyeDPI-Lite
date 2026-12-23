@@ -1,2 +1,9 @@
 *.o
 *.exe
+/work/
+/dist/
+*.gcda
+*.gcno
+*.log
+*.dll
+*.sys

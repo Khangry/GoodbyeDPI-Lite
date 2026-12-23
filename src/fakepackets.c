@@ -319,19 +319,21 @@ int send_fake_https_request(const HANDLE w_filter,
     return ret;
 }
 
-static int fake_add(const unsigned char *data, size_t size) {
-    struct fake_t *fake = malloc(sizeof(struct fake_t));
+/* Takes ownership even on failure. */
+static int fake_add(unsigned char *data, size_t size) {
+    if ((size_t)fakes_count >= sizeof(fakes) / sizeof(*fakes)) {
+        free(data);
+        return 3;
+    }
+    struct fake_t *fake = malloc(sizeof(*fake));
+    if (!fake) {
+        free(data);
+        return 3;
+    }
     fake->size = size;
     fake->data = data;
-
-    for (size_t k = 0; k <= sizeof(fakes) / sizeof(*fakes); k++) {
-        if (!fakes[k]) {
-            fakes[k] = fake;
-            fakes_count++;
-            return 0;
-        }
-    }
-    return 3;
+    fakes[fakes_count++] = fake;
+    return 0;
 }
 
 int fake_load_from_hex(const char *data) {
@@ -339,7 +341,8 @@ int fake_load_from_hex(const char *data) {
     if (len < 2 || len % 2 || len > (1420 * 2))
         return 1;
 
-    unsigned char *finaldata = calloc((len + 2) / 2, 1);
+    unsigned char *finaldata = malloc(len / 2);
+    if (!finaldata) return 1;
 
     for (size_t i = 0; i<len - 1; i+=2) {
         char num1 = data[i];
@@ -355,8 +358,10 @@ int fake_load_from_hex(const char *data) {
                 curchar -= 'a' - 0xA;
             else if (curchar >= 'A' && curchar <= 'F')
                 curchar -= 'A' - 0xA;
-            else
-                return 2; // incorrect character, not a hex data
+            else {
+                free(finaldata);
+                return 2;
+            }
 
             if (!j) {
                 num1 = curchar;
@@ -375,7 +380,7 @@ int fake_load_from_hex(const char *data) {
 }
 
 int fake_load_random(unsigned int count, unsigned int maxsize) {
-    if (count < 1 || count > sizeof(fakes) / sizeof(*fakes))
+    if (!maxsize || count < 1 || count > sizeof(fakes) / sizeof(*fakes))
         return 1;
 
     unsigned int random = 0;
@@ -386,7 +391,8 @@ int fake_load_random(unsigned int count, unsigned int maxsize) {
             return 1;
         len = 8 + (len % maxsize);
 
-        unsigned char *data = calloc(len, 1);
+        unsigned char *data = malloc(len);
+        if (!data) return 1;
         for (unsigned int j=0; j<len; j++) {
             rand_s(&random);
             data[j] = random % 0xFF;
@@ -403,7 +409,7 @@ void set_uint16be(unsigned char *buffer, int offset, int value) {
 }
 
 int fake_load_from_sni(const char *domain_name) {
-    if (!domain_name) {
+    if (!domain_name || strlen(domain_name) > HOST_MAXLEN) {
         return 1; // just extra safeguard against NPE
     }
     // calculate sizes
@@ -413,7 +419,8 @@ int fake_load_from_sni(const char *domain_name) {
     const int sni_head_size = 9;
     const int packet_size = part0_size + part1_size + sni_head_size + name_size;
     // allocate memory
-    unsigned char *packet = malloc(packet_size);
+    unsigned char *packet = calloc((size_t)packet_size, 1);
+    if (!packet) return 1;
     // copy major parts of packet
     memcpy(packet, fake_clienthello_part0, part0_size);
     memcpy(&packet[part0_size + sni_head_size + name_size], fake_clienthello_part1, part1_size);
@@ -435,7 +442,7 @@ int fake_load_from_sni(const char *domain_name) {
     set_uint16be(packet, part0_size + 4, name_size + 3);
     packet[part0_size + 6] = 0x00;
     set_uint16be(packet, part0_size + 7, name_size);
-    memcpy(&packet[part0_size + sni_head_size], domain_name, name_size);
+    memcpy(&packet[part0_size + sni_head_size], domain_name, (size_t)name_size);
     // add packet to fakes
-    return fake_add(packet, packet_size);
+    return fake_add(packet, (size_t)packet_size);
 }

@@ -1,96 +1,68 @@
+/* GoodbyeDPI Lite native SCM dispatcher. */
 #include <windows.h>
-#include <stdio.h>
-#include "goodbyedpi.h"
 #include "service.h"
 
-#define SERVICE_NAME "GoodbyeDPI"
+static SERVICE_STATUS status;
+static SERVICE_STATUS_HANDLE handle;
+static SRWLOCK lock = SRWLOCK_INIT;
+static int saved_argc;
+static char **saved_argv;
 
-static SERVICE_STATUS ServiceStatus;
-static SERVICE_STATUS_HANDLE hStatus;
-static int service_argc = 0;
-static char **service_argv = NULL;
-
-int service_register(int argc, char *argv[])
+static void report(DWORD state, DWORD result)
 {
-    int i, ret;
-    SERVICE_TABLE_ENTRY ServiceTable[] = {
-        {SERVICE_NAME, (LPSERVICE_MAIN_FUNCTION)service_main},
-        {NULL, NULL}
-    };
-    /*
-     * Save argc & argv as service_main is called with different
-     * arguments, which are passed from "start" command, not
-     * from the program command line.
-     * We don't need this behaviour.
-     *
-     * Note that if StartServiceCtrlDispatcher() succeedes
-     * it does not return until the service is stopped,
-     * so we should copy all arguments first and then
-     * handle the failure.
-     */
-    if (!service_argc && !service_argv) {
-        service_argc = argc;
-        service_argv = calloc((size_t)(argc + 1), sizeof(void*));
-        for (i = 0; i < argc; i++) {
-            service_argv[i] = strdup(argv[i]);
-        }
-    }
-
-    ret = StartServiceCtrlDispatcher(ServiceTable);
-
-    if (service_argc && service_argv) {
-        for (i = 0; i < service_argc; i++) {
-            free(service_argv[i]);
-        }
-        free(service_argv);
-    }
-
-    return ret;
+    status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    status.dwCurrentState = state;
+    status.dwControlsAccepted = state == SERVICE_RUNNING ?
+        SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
+    status.dwWin32ExitCode = result ? ERROR_SERVICE_SPECIFIC_ERROR : NO_ERROR;
+    status.dwServiceSpecificExitCode = result;
+    status.dwWaitHint = (state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING)
+        ? 30000 : 0;
+    status.dwCheckPoint = status.dwWaitHint ? 1 : 0;
+    SetServiceStatus(handle, &status);
 }
 
-void service_main(int argc __attribute__((unused)),
-                  char *argv[] __attribute__((unused)))
+static void WINAPI control(DWORD code)
 {
-    ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS; 
-    ServiceStatus.dwCurrentState = SERVICE_RUNNING;
-    ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
-    ServiceStatus.dwWin32ExitCode = 0;
-    ServiceStatus.dwServiceSpecificExitCode = 0;
-    ServiceStatus.dwCheckPoint = 1;
-    ServiceStatus.dwWaitHint = 0;
-
-    hStatus = RegisterServiceCtrlHandler(
-        SERVICE_NAME,
-        (LPHANDLER_FUNCTION)service_controlhandler);
-    if (hStatus == (SERVICE_STATUS_HANDLE)0)
-    {
-        // Registering Control Handler failed
-        return;
+    AcquireSRWLockExclusive(&lock);
+    if (status.dwCurrentState == SERVICE_RUNNING &&
+        (code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN)) {
+        report(SERVICE_STOP_PENDING, 0);
+        request_stop();
     }
-
-    SetServiceStatus(hStatus, &ServiceStatus);
-
-    // Calling main with saved argc & argv
-    ServiceStatus.dwWin32ExitCode = (DWORD)main(service_argc, service_argv);
-    ServiceStatus.dwCurrentState  = SERVICE_STOPPED;
-    SetServiceStatus(hStatus, &ServiceStatus);
-    return;
+    ReleaseSRWLockExclusive(&lock);
 }
 
-// Control handler function
-void service_controlhandler(DWORD request)
+void service_ready(void)
 {
-    switch(request)
-    {
-        case SERVICE_CONTROL_STOP:
-        case SERVICE_CONTROL_SHUTDOWN:
-            deinit_all();
-            ServiceStatus.dwWin32ExitCode = 0;
-            ServiceStatus.dwCurrentState  = SERVICE_STOPPED;
-        default:
-            break;
-    }
-    // Report current status
-    SetServiceStatus(hStatus, &ServiceStatus);
-    return;
+    if (!handle) return;
+    AcquireSRWLockExclusive(&lock);
+    report(SERVICE_RUNNING, 0);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+static void WINAPI service_main(DWORD count, LPSTR *args)
+{
+    (void)count;
+    (void)args;
+    handle = RegisterServiceCtrlHandlerA("GoodbyeDPILite", control);
+    if (!handle) return;
+    AcquireSRWLockExclusive(&lock);
+    report(SERVICE_START_PENDING, 0);
+    ReleaseSRWLockExclusive(&lock);
+    DWORD result = (DWORD)run_filters(saved_argc, saved_argv);
+    AcquireSRWLockExclusive(&lock);
+    report(SERVICE_STOPPED, result);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+int service_register(int argc, char **argv)
+{
+    SERVICE_TABLE_ENTRYA table[] = {{"GoodbyeDPILite", service_main}, {NULL, NULL}};
+    /* The dispatcher blocks for the entire lifetime of service_main. */
+    saved_argc = argc;
+    saved_argv = argv;
+    if (StartServiceCtrlDispatcherA(table)) return 0;
+    if (GetLastError() != ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) return 1;
+    return run_filters(argc, argv);
 }
