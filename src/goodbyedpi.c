@@ -209,6 +209,7 @@ static void add_filter_str(int proto, int port) {
     size_t new_filter_size = strlen(current_filter) +
             (proto == IPPROTO_UDP ? strlen(udp) : strlen(tcp)) + 16;
     char *new_filter = malloc(new_filter_size);
+    if (!new_filter) exit(EXIT_FAILURE);
 
     strcpy(new_filter, current_filter);
     if (proto == IPPROTO_UDP)
@@ -229,10 +230,12 @@ static void add_ip_id_str(int id) {
     sprintf(addfilter, ipid, id);
 
     newstr = repl_str(filter_string, IPID_TEMPLATE, addfilter);
+    if (!newstr) exit(EXIT_FAILURE);
     free(filter_string);
     filter_string = newstr;
 
     newstr = repl_str(filter_passive_string, IPID_TEMPLATE, addfilter);
+    if (!newstr) exit(EXIT_FAILURE);
     free(addfilter);
     free(filter_passive_string);
     filter_passive_string = newstr;
@@ -251,21 +254,25 @@ static void add_maxpayloadsize_str(unsigned short maxpayload) {
     sprintf(addfilter, maxpayloadsize_str, maxpayload);
 
     newstr = repl_str(filter_string, MAXPAYLOADSIZE_TEMPLATE, addfilter);
+    if (!newstr) exit(EXIT_FAILURE);
     free(addfilter);
     free(filter_string);
     filter_string = newstr;
 }
 
-static void finalize_filter_strings() {
+static void finalize_filter_strings(void) {
     char *newstr, *newstr2;
 
     newstr2 = repl_str(filter_string, IPID_TEMPLATE, "");
+    if (!newstr2) exit(EXIT_FAILURE);
     newstr = repl_str(newstr2, MAXPAYLOADSIZE_TEMPLATE, "");
+    if (!newstr) exit(EXIT_FAILURE);
     free(filter_string);
     free(newstr2);
     filter_string = newstr;
 
     newstr = repl_str(filter_passive_string, IPID_TEMPLATE, "");
+    if (!newstr) exit(EXIT_FAILURE);
     free(filter_passive_string);
     filter_passive_string = newstr;
 }
@@ -650,6 +657,7 @@ int run_filters(int argc, char **argv) {
     if (filter_passive_string == NULL)
         filter_passive_string = strdup(FILTER_PASSIVE_STRING_TEMPLATE);
 
+    if (!filter_string || !filter_passive_string) return EXIT_FAILURE;
     printf(
         "GoodbyeDPI Lite (upstream " GOODBYEDPI_VERSION ")"
         ": Passive DPI blocker and Active DPI circumvention utility\n"
@@ -875,18 +883,25 @@ int run_filters(int argc, char **argv) {
 
                 if (optarg) {
                     char *autottl_copy = strdup(optarg);
+                    if (!autottl_copy) return EXIT_FAILURE;
                     if (strchr(autottl_copy, '-')) {
                         // token "-" found, start X-Y parser
                         char *autottl_current = strtok(autottl_copy, "-");
+                        if (!autottl_current) {
+                            free(autottl_copy);
+                            return ERROR_AUTOTTL;
+                        }
                         auto_ttl_1 = atoub(autottl_current, "Set Auto TTL parameter error!");
                         autottl_current = strtok(NULL, "-");
                         if (!autottl_current) {
+                            free(autottl_copy);
                             puts("Set Auto TTL parameter error!");
                             return ERROR_AUTOTTL;
                         }
                         auto_ttl_2 = atoub(autottl_current, "Set Auto TTL parameter error!");
                         autottl_current = strtok(NULL, "-");
                         if (!autottl_current) {
+                            free(autottl_copy);
                             puts("Set Auto TTL parameter error!");
                             return ERROR_AUTOTTL;
                         }
@@ -955,7 +970,7 @@ int run_filters(int argc, char **argv) {
                 debug_exit = true;
                 break;
             default:
-                puts("Usage: goodbyedpi.exe [OPTION...]\n"
+                fputs("Usage: goodbyedpi.exe [OPTION...]\n"
                 " -p          block passive DPI\n"
                 " -q          block QUIC/HTTP3\n"
                 " -r          replace Host with hoSt\n"
@@ -981,7 +996,8 @@ int run_filters(int argc, char **argv) {
                 " --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.\n"
                 " --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.\n"
                 "                          DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).\n"
-                " --auto-ttl    [a1-a2-m]  activate Fake Request Mode, automatically detect TTL and decrease\n"
+                , stdout);
+                fputs(" --auto-ttl    [a1-a2-m]  activate Fake Request Mode, automatically detect TTL and decrease\n"
                 "                          it based on a distance. If the distance is shorter than a2, TTL is decreased\n"
                 "                          by a2. If it's longer, (a1; a2) scale is used with the distance as a weight.\n"
                 "                          If the resulting TTL is more than m(ax), set it to m.\n"
@@ -1015,7 +1031,7 @@ int run_filters(int argc, char **argv) {
                 "                          (like file transfers) in already established sessions.\n"
                 "                          May skip some huge HTTP requests from being processed.\n"
                 "                          Default (if set): --max-payload 1200.\n"
-                "\n");
+                "\n\n", stdout);
                 puts("LEGACY modesets:\n"
                 " -1          -p -r -s -f 2 -k 2 -n -e 2 (most compatible mode)\n"
                 " -2          -p -r -s -f 2 -k 2 -n -e 40 (better speed for HTTPS yet still compatible)\n"
@@ -1512,7 +1528,7 @@ int run_filters(int argc, char **argv) {
                             ppUdpHdr->DstPort = dnsv4_port;
                         }
                         else if (packet_v6) {
-                            ipv6_copy_addr(ppIpV6Hdr->DstAddr, (uint32_t*)dnsv6_addr.s6_addr);
+                            memcpy(ppIpV6Hdr->DstAddr, dnsv6_addr.s6_addr, 16);
                             ppUdpHdr->DstPort = dnsv6_port;
                         }
                         should_recalc_checksum = 1;

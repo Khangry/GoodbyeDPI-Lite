@@ -36,8 +36,8 @@ typedef struct udp_connrecord {
 static time_t last_cleanup = 0;
 static udp_connrecord_t *conntrack = NULL;
 
-void flush_dns_cache() {
-    INT_PTR WINAPI (*DnsFlushResolverCache)();
+void flush_dns_cache(void) {
+    INT_PTR WINAPI (*DnsFlushResolverCache)(void);
 
     HMODULE dnsapi = LoadLibrary("dnsapi.dll");
     if (dnsapi == NULL)
@@ -146,7 +146,7 @@ static int add_udp_conntrack(const uint32_t *srcip, const uint16_t srcport,
 
 }
 
-static void dns_cleanup() {
+static void dns_cleanup(void) {
     udp_connrecord_t *tmp_connrecord, *tmp_connrecord2 = NULL;
 
     if (last_cleanup == 0) {

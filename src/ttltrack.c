@@ -121,7 +121,7 @@ static int add_tcp_conntrack(const uint32_t *srcip, const uint32_t *dstip,
 
 }
 
-static void tcp_cleanup() {
+static void tcp_cleanup(void) {
     tcp_connrecord_t *tmp_connrecord, *tmp_connrecord2 = NULL;
 
     if (last_cleanup == 0) {

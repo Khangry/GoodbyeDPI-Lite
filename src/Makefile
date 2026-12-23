@@ -18,9 +18,9 @@ ifeq (, $(shell which $(CPREFIX)windres))
 endif
 
 OPT ?= -Os
-CFLAGS = -std=c99 -pie -fPIE -pipe -I$(WINDIVERTHEADERS) -L$(WINDIVERTLIBS) \
+CFLAGS = -std=c99 -pie -fPIE -pipe -isystem $(WINDIVERTHEADERS) -L$(WINDIVERTLIBS) \
          $(OPT) -D_FORTIFY_SOURCE=2 -fstack-protector \
-         -Wall -Wextra -Wpedantic -Wformat=2 -Wformat-overflow=2 -Wformat-truncation=2 \
+         -Werror=format -Wall -Wextra -Wpedantic -Wformat=2 -Wformat-overflow=2 -Wformat-truncation=2 \
          -Wformat-security -Wno-format-nonliteral -Wshadow -Wstrict-aliasing=1 \
          -Wnull-dereference -Warray-bounds=2 -Wimplicit-fallthrough=3 \
          -Wstringop-overflow=4 \
@@ -29,6 +29,13 @@ CFLAGS = -std=c99 -pie -fPIE -pipe -I$(WINDIVERTHEADERS) -L$(WINDIVERTLIBS) \
          #-fstack-protector-strong
 LDFLAGS = $(OPT) -Wl,--gc-sections -fstack-protector -Wl,-O1,-pie,--dynamicbase,--nxcompat,--sort-common,--as-needed \
 -Wl,--disable-auto-image-base
+
+ifeq ($(CC),clang)
+    # lld uses --pic-executable and --dynamicbase on PE targets.
+    comma := ,
+    LDFLAGS := $(subst $(comma)-pie$(comma),$(comma),$(LDFLAGS))
+    CFLAGS += -Wno-unknown-warning-option -Wno-unused-command-line-argument
+endif
 
 ifdef BIT64
 	LDFLAGS += -Wl,--high-entropy-va -Wl,--pic-executable,-e,mainCRTStartup

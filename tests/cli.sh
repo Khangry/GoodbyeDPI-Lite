@@ -11,6 +11,7 @@ for mode in {1..9}; do ./cli.exe "-$mode" --debug-exit; done
     --max-payload=1200 --fake-from-hex 01 --fake-with-sni example.org \
     --fake-gen 1 --fake-resend 2 --debug-exit
 ./cli.exe --auto-ttl --max-payload --debug-exit
+if ./cli.exe --auto-ttl=-; then exit 1; fi
 if ./cli.exe --port 70000; then exit 1; fi
 if ./cli.exe --blacklist missing-file; then exit 1; fi
 echo 'CLI smoke tests passed'
