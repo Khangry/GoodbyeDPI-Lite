@@ -19,14 +19,7 @@
 
 #define TCP_CLEANUP_INTERVAL_SEC 30
 
-/* HACK!
- * uthash uses strlen() for HASH_FIND_STR.
- * We have null bytes in our key, so we can't use strlen()
- * And since it's always TCP_CONNRECORD_KEY_LEN bytes long,
- * we don't need to use any string function to determine length.
- */
-#undef uthash_strlen
-#define uthash_strlen(s) TCP_CONNRECORD_KEY_LEN
+#include <string.h>
 
 typedef struct tcp_connrecord {
     /* key ('4' for IPv4 or '6' for IPv6 + srcip[16] + dstip[16] + srcport[2] + dstport[2]) */
@@ -39,62 +32,30 @@ typedef struct tcp_connrecord {
 static time_t last_cleanup = 0;
 static tcp_connrecord_t *conntrack = NULL;
 
-inline static void fill_key_data(char *key, const uint8_t is_ipv6, const uint32_t srcip[4],
-                    const uint32_t dstip[4], const uint16_t srcport, const uint16_t dstport)
+inline static void fill_key_data(char *key, const uint8_t is_ipv6, const uint32_t *srcip,
+                    const uint32_t *dstip, const uint16_t srcport, const uint16_t dstport)
 {
-    unsigned int offset = 0;
-
-    if (is_ipv6) {
-        *(uint8_t*)(key) = '6';
-        offset += sizeof(uint8_t);
-        ipv6_copy_addr((uint32_t*)(key + offset), srcip);
-        offset += sizeof(uint32_t) * 4;
-        ipv6_copy_addr((uint32_t*)(key + offset), dstip);
-        offset += sizeof(uint32_t) * 4;
-    }
-    else {
-        *(uint8_t*)(key) = '4';
-        offset += sizeof(uint8_t);
-        ipv4_copy_addr((uint32_t*)(key + offset), srcip);
-        offset += sizeof(uint32_t) * 4;
-        ipv4_copy_addr((uint32_t*)(key + offset), dstip);
-        offset += sizeof(uint32_t) * 4;
-    }
-
-    *(uint16_t*)(key + offset) = srcport;
-    offset += sizeof(srcport);
-    *(uint16_t*)(key + offset) = dstport;
-    offset += sizeof(dstport);
+    /* The packed binary key has no alignment guarantee. */
+    key[0] = is_ipv6 ? '6' : '4';
+    size_t bytes = is_ipv6 ? 16 : 4;
+    if (!is_ipv6) memset(key + 1, 0, 32);
+    memcpy(key + 1, srcip, bytes);
+    memcpy(key + 17, dstip, bytes);
+    memcpy(key + 33, &srcport, 2);
+    memcpy(key + 35, &dstport, 2);
 }
 
-inline static void fill_data_from_key(uint8_t *is_ipv6, uint32_t srcip[4], uint32_t dstip[4],
+inline static void fill_data_from_key(uint8_t *is_ipv6, uint32_t *srcip, uint32_t *dstip,
                                      uint16_t *srcport, uint16_t *dstport, const char *key)
 {
-    unsigned int offset = 0;
-
-    if (key[0] == '6') {
-        *is_ipv6 = 1;
-        offset += sizeof(uint8_t);
-        ipv6_copy_addr(srcip, (uint32_t*)(key + offset));
-        offset += sizeof(uint32_t) * 4;
-        ipv6_copy_addr(dstip, (uint32_t*)(key + offset));
-        offset += sizeof(uint32_t) * 4;
-    }
-    else {
-        *is_ipv6 = 0;
-        offset += sizeof(uint8_t);
-        ipv4_copy_addr(srcip, (uint32_t*)(key + offset));
-        offset += sizeof(uint32_t) * 4;
-        ipv4_copy_addr(dstip, (uint32_t*)(key + offset));
-        offset += sizeof(uint32_t) * 4;
-    }
-    *srcport = *(uint16_t*)(key + offset);
-    offset += sizeof(*srcport);
-    *dstport = *(uint16_t*)(key + offset);
-    offset += sizeof(*dstport);
+    *is_ipv6 = key[0] == '6';
+    memcpy(srcip, key + 1, 16);
+    memcpy(dstip, key + 17, 16);
+    memcpy(srcport, key + 33, 2);
+    memcpy(dstport, key + 35, 2);
 }
 
-inline static void construct_key(const uint32_t srcip[4], const uint32_t dstip[4],
+inline static void construct_key(const uint32_t *srcip, const uint32_t *dstip,
                                  const uint16_t srcport, const uint16_t dstport,
                                  char *key, const uint8_t is_ipv6)
 {
@@ -126,7 +87,7 @@ static int check_get_tcp_conntrack_key(const char *key, tcp_connrecord_t **connr
     tcp_connrecord_t *tmp_connrecord = NULL;
     if (!conntrack) return FALSE;
 
-    HASH_FIND_STR(conntrack, key, tmp_connrecord);
+    HASH_FIND(hh, conntrack, key, TCP_CONNRECORD_KEY_LEN, tmp_connrecord);
     if (tmp_connrecord) {
         if (connrecord)
             *connrecord = tmp_connrecord;
@@ -137,7 +98,7 @@ static int check_get_tcp_conntrack_key(const char *key, tcp_connrecord_t **connr
     return FALSE;
 }
 
-static int add_tcp_conntrack(const uint32_t srcip[4], const uint32_t dstip[4],
+static int add_tcp_conntrack(const uint32_t *srcip, const uint32_t *dstip,
                              const uint16_t srcport, const uint16_t dstport,
                              const uint8_t is_ipv6, const uint8_t ttl
                             )
@@ -145,19 +106,19 @@ static int add_tcp_conntrack(const uint32_t srcip[4], const uint32_t dstip[4],
     if (!(srcip && srcport && dstip && dstport))
         return FALSE;
 
-    tcp_connrecord_t *tmp_connrecord = malloc(sizeof(tcp_connrecord_t));
-    construct_key(srcip, dstip, srcport, dstport, tmp_connrecord->key, is_ipv6);
+    char key[TCP_CONNRECORD_KEY_LEN];
+    construct_key(srcip, dstip, srcport, dstport, key, is_ipv6);
+    if (check_get_tcp_conntrack_key(key, NULL)) return FALSE;
 
-    if (!check_get_tcp_conntrack_key(tmp_connrecord->key, NULL)) {
-        tmp_connrecord->time = time(NULL);
-        tmp_connrecord->ttl = ttl;
-        HASH_ADD_STR(conntrack, key, tmp_connrecord);
-        debug("Added TCP conntrack %u:%hu - %u:%hu\n", srcip[0], ntohs(srcport), dstip[0], ntohs(dstport));
-        return TRUE;
-    }
-    debug("Not added TCP conntrack %u:%hu - %u:%hu\n", srcip[0], ntohs(srcport), dstip[0], ntohs(dstport));
-    free(tmp_connrecord);
-    return FALSE;
+    tcp_connrecord_t *tmp_connrecord = malloc(sizeof(*tmp_connrecord));
+    if (!tmp_connrecord) return FALSE;
+    memcpy(tmp_connrecord->key, key, sizeof key);
+    tmp_connrecord->time = time(NULL);
+    tmp_connrecord->ttl = ttl;
+    HASH_ADD(hh, conntrack, key, TCP_CONNRECORD_KEY_LEN, tmp_connrecord);
+    debug("Added TCP conntrack %u:%hu - %u:%hu\n", srcip[0], ntohs(srcport), dstip[0], ntohs(dstport));
+    return TRUE;
+
 }
 
 static void tcp_cleanup() {
@@ -180,7 +141,7 @@ static void tcp_cleanup() {
     }
 }
 
-int tcp_handle_incoming(uint32_t srcip[4], uint32_t dstip[4],
+int tcp_handle_incoming(uint32_t *srcip, uint32_t *dstip,
                         uint16_t srcport, uint16_t dstport,
                         uint8_t is_ipv6, uint8_t ttl)
 {
@@ -193,7 +154,7 @@ int tcp_handle_incoming(uint32_t srcip[4], uint32_t dstip[4],
     return FALSE;
 }
 
-int tcp_handle_outgoing(uint32_t srcip[4], uint32_t dstip[4],
+int tcp_handle_outgoing(uint32_t *srcip, uint32_t *dstip,
                         uint16_t srcport, uint16_t dstport,
                         tcp_conntrack_info_t *conn_info,
                         uint8_t is_ipv6)
