@@ -32,8 +32,8 @@ goto recovery
 :create
 sc.exe create %SVC% type= own start= auto binPath= "\"%APP%\goodbyedpi.exe\" %LITE_ARGS%" DisplayName= "GoodbyeDPI Lite" || exit /b 1
 :recovery
-sc.exe failure %SVC% reset= 86400 actions= restart/5000/restart/30000/none/0 || exit /b 1
-sc.exe failureflag %SVC% 1 || exit /b 1
+sc.exe failure %SVC% reset= 86400 actions= restart/5000/restart/300000 || exit /b 1
+sc.exe failureflag %SVC% 0 || exit /b 1
 goto start
 
 :status
@@ -57,7 +57,7 @@ sc.exe stop %SVC% || exit /b 1
 call :wait 1
 exit /b %errorlevel%
 :state
-sc.exe query %SVC% | findstr.exe /r /c:": *%1  *" >nul
+sc.exe query %SVC% | findstr.exe /r /c:": *%1  *[A-Z]" >nul
 exit /b %errorlevel%
 :wait
 for /l %%I in (1,1,30) do (

@@ -13,7 +13,7 @@ The Clang x64 EXE measures 69,120 bytes. GCC produced 102,912 bytes for Lite and
 1. Download the x64 ZIP and its SHA-256 file from [Releases](https://github.com/Khangry/GoodbyeDPI-Lite/releases). Compare Get-FileHash output with the checksum. Verify the digital signature of WinDivert64.sys.
 2. As administrator, extract directly into C:\Program Files\GoodbyeDPI-Lite on a standard Windows installation. Use the native Program Files folder on other drives. Only administrators and SYSTEM should have write access. Never grant ordinary users write access to the EXE, DLL, scripts or configuration.
 3. For a foreground trial run goodbyedpi.exe -9 in an elevated terminal. Stop with Ctrl+C before installing the service.
-4. Review options.cmd. Start with a preset such as -9. Keep the assignment syntax, use absolute paths without spaces for lists and avoid shell metacharacters. Run install.cmd elevated to register and start GoodbyeDPILite. It runs as LocalSystem automatically before sign-in. Recovery requests two restarts after 5 and 30 seconds.
+4. Review options.cmd. Start with a preset such as -9. Keep the assignment syntax, use absolute paths without spaces for lists and avoid shell metacharacters. Run install.cmd elevated to register and start GoodbyeDPILite. It runs as LocalSystem automatically before sign-in. SCM requests recovery after an unexpected process exit, first after 5 seconds and then at 5-minute intervals. A reported startup error leaves the service stopped.
 5. Check status.cmd and the Windows System event log. Use start.cmd, stop.cmd or restart.cmd as needed. Re-run install.cmd to apply changed arguments. Restart alone uses the registered command line.
 
 ## Upgrade or remove
