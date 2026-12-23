@@ -1157,6 +1157,9 @@ int run_filters(int argc, char **argv) {
      */
     filters[filter_num] = init(filter_string, 0);
 
+    free(filter_string);
+    free(filter_passive_string);
+    filter_string = filter_passive_string = NULL;
     w_filter = filters[filter_num];
     filter_num++;
 
